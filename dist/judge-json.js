@@ -284,6 +284,7 @@ export function normalizeJudgeResults(parsed, units, severityById, ruleTextById)
     const validIds = new Set(units.map((u) => u.id));
     const issuesById = new Map();
     const assertionLabelsById = new Map();
+    const scoresById = new Map();
     for (const rawItem of list) {
         if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem))
             continue;
@@ -364,13 +365,23 @@ export function normalizeJudgeResults(parsed, units, severityById, ruleTextById)
             if (labels.length)
                 assertionLabelsById.set(id, labels);
         }
+        const ss = Number(item.semanticScore);
+        const fs = Number(item.fluencyScore);
+        if (Number.isFinite(ss) || Number.isFinite(fs)) {
+            scoresById.set(id, {
+                ...(Number.isFinite(ss) ? { semanticScore: Math.max(0, Math.min(6, ss)) } : {}),
+                ...(Number.isFinite(fs) ? { fluencyScore: Math.max(0, Math.min(5, fs)) } : {}),
+            });
+        }
     }
     const byId = {};
     for (const u of units) {
         if (issuesById.has(u.id)) {
             const issues = issuesById.get(u.id);
             const labels = assertionLabelsById.get(u.id);
-            byId[u.id] = { pass: issues.length === 0, issues, ...(labels ? { meta: { assertionLabels: labels } } : {}) };
+            const scores = scoresById.get(u.id);
+            const meta = { ...(labels ? { assertionLabels: labels } : {}), ...(scores || {}) };
+            byId[u.id] = { pass: issues.length === 0, issues, ...(Object.keys(meta).length ? { meta } : {}) };
         }
     }
     const missingIds = units.filter((u) => !byId[u.id]).map((u) => u.id);

@@ -16,6 +16,7 @@ export { mergeInjections, renderInjections } from './injections.js';
 export { splitAssertions, supportRatio, detectCommentedCode, auditWaivers, confidenceFromLogprobs, detectSynonymCycling, detectPassiveClues } from './analysis.js';
 export { COMPARE_SYSTEM_PROMPT } from './default-pipeline.js';
 export { scanAnthropomorphic, scanPronounChain, scanEuropeanized, scanDanglingClause, scanIdiom, renderIdiomHits } from './idiom.js';
+export { renderStyle, normalizeStyle, renderGates } from './style.js';
 export function createRenhua(options) {
     if (!options || typeof options.complete !== 'function') {
         throw new Error('renhua createRenhua: options.complete (HostCompleteFn) is required');

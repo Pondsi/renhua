@@ -1,4 +1,5 @@
 import { scanPatternFamilies } from './signals.js';
+import { scanIdiom } from './idiom.js';
 import { createHash } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 export function anchorFor(text, snippet, sessionId) {
@@ -70,6 +71,15 @@ export function applyEvidenceGate(units, reports, rules, log, sessionId, dialogu
         textById.set(u.id, u.text);
     const noDialogue = !dialogue || !dialogue.trim();
     const contrastByUnit = new Map();
+    const idiomByUnit = new Map();
+    const idiomHits = (id, text) => {
+        let h = idiomByUnit.get(id);
+        if (!h) {
+            h = scanIdiom(text);
+            idiomByUnit.set(id, h);
+        }
+        return h;
+    };
     const contrastSpans = (id, text) => {
         let s = contrastByUnit.get(id);
         if (!s) {
@@ -125,6 +135,18 @@ export function applyEvidenceGate(units, reports, rules, log, sessionId, dialogu
                 log?.(`renhua:drop-no-suggestion unit=${u.id} rule=dr8 gate=2`);
                 continue;
             }
+            if (CLUE_RULES.has(id)) {
+                const snip = String(iss.snippet || '');
+                const at = text.indexOf(snip);
+                const hits = idiomHits(u.id, text);
+                const ok = hits.some((h) => h.ruleId === id && ((at !== -1 && at < h.start + h.snippet.length && h.start < at + snip.length)
+                    || snip.includes(h.snippet) || h.snippet.includes(snip)));
+                if (!ok) {
+                    dropped++;
+                    log?.(`renhua:drop-unlocated-clue unit=${u.id} rule=${id}`);
+                    continue;
+                }
+            }
             if (id === 'dr8' && noDialogue) {
                 const snip = String(iss.snippet || '');
                 const at = text.indexOf(snip);
@@ -147,6 +169,7 @@ export function applyEvidenceGate(units, reports, rules, log, sessionId, dialogu
 }
 const NUMERIC = /\d+(?:\.\d+)?%?/g;
 const DATE = /\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?/g;
+const CLUE_RULES = new Set(['dr13', 'dr14', 'dr15', 'dr16']);
 const URL = /https?:\/\/[^\s)）」』"'，。；：！？、\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+/g;
 const HEDGE_ZH = ['可能', '未必', '尚未', '或许', '大概', '约', '至少', '最多', '超过', '仅', '只有', '如果', '若', '除非', '计划', '预计', '不', '没', '无', '未', '别', '勿', '禁止', '必须', '应当'];
 const HEDGE_EN = /\b(?:may|might|could|not|never|no|only|if|unless|plan|planned|approximately|about|at least|at most|more than|less than|should|must|unlikely|pending)\b/gi;
