@@ -144,8 +144,24 @@ export function createEngine(options) {
                     continue;
                 }
                 const { score: candScore, hard: candHard, soft: candSoft } = scoreReports(units, candReports);
-                let adopt = lessScore(candScore, bestScore);
-                if (!adopt && !lessScore(bestScore, candScore) && cfg.pairwiseTieBreak !== false && typeof pipeline.compare === 'function') {
+                const semGate = Number.isFinite(Number(cfg.semanticGate)) ? Math.max(0, Math.min(6, Number(cfg.semanticGate))) : 4.5;
+                const fluGate = Number.isFinite(Number(cfg.fluencyGate)) ? Math.max(0, Math.min(5, Number(cfg.fluencyGate))) : 4;
+                let gateBlocked = false;
+                for (const u of units) {
+                    const m = candReports[u.id]?.meta;
+                    if (!m)
+                        continue;
+                    if (typeof m.semanticScore === 'number' && m.semanticScore < semGate) {
+                        gateBlocked = true;
+                        log(`renhua:semantic-gate-reject unit=${u.id} score=${m.semanticScore} < ${semGate}`);
+                    }
+                    if (typeof m.fluencyScore === 'number' && m.fluencyScore < fluGate) {
+                        gateBlocked = true;
+                        log(`renhua:fluency-gate-reject unit=${u.id} score=${m.fluencyScore} < ${fluGate}`);
+                    }
+                }
+                let adopt = !gateBlocked && lessScore(candScore, bestScore);
+                if (!adopt && !gateBlocked && !lessScore(bestScore, candScore) && cfg.pairwiseTieBreak !== false && typeof pipeline.compare === 'function') {
                     const changed = units.some((u) => candById[u.id] !== bestById[u.id]);
                     if (changed && !signal?.aborted && Date.now() < deadline) {
                         try {
