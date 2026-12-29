@@ -164,8 +164,43 @@ export function scanEuropeanized(text, cap = 24) {
     }
     return hits;
 }
+const DANGLING_VERBS = [
+    '检查', '检测', '测试', '测量', '统计', '调查', '分析', '观察', '记录', '对比', '比较', '试验', '实验',
+    '跑', '行驶', '使用', '运营', '采集', '收集', '抽样', '走访', '访谈', '查阅', '检索', '监测', '跟踪',
+    '评估', '核算', '清点', '盘点', '排查', '检修', '更换', '维修', '保养', '充电', '放电', '循环', '衰减',
+    '读取', '扫描', '遍历', '执行', '运行', '调用', '编译', '构建', '部署', '发布', '验证', '校验', '复核',
+    '询问', '咨询', '采访', '调研', '考察', '勘查', '审计', '盘点', '试用', '体验', '操作', '驾驶', '骑行',
+];
+const COGNITION_VERBS = ['发现', '知道', '证明', '表明', '显示', '证实', '意识到', '认识到', '得知', '看出', '了解到', '确认', '断定', '推断', '得出结论', '注意到', '觉察', '发觉'];
+const NUM_MEASURE = '[0-9一二三四五六七八九十百千万几两半]+[个只条块项次种台辆份位名件套批轮天年月日小时分钟秒度倍成公里千米米瓦时度电]?';
+export function scanDanglingClause(text, cap = 12) {
+    const hits = [];
+    const verbAlt = DANGLING_VERBS.slice().sort((a, b) => b.length - a.length).join('|');
+    const cogAlt = COGNITION_VERBS.slice().sort((a, b) => b.length - a.length).join('|');
+    const re = new RegExp(`(?:^|[。！？；\\n])\\s*((?:${verbAlt})了?[^，。；！？\\n]{0,20}?${NUM_MEASURE}[^，。；！？\\n]{0,16})[，,]\\s*([^，。；！？\\n]{1,14}?)(${cogAlt})`, 'g');
+    let m;
+    while ((m = re.exec(text)) !== null && hits.length < cap) {
+        const lead = m[1];
+        const agent = m[2];
+        const cog = m[3];
+        if (/^(经过|通过|在|随着|当|由于|为了|作为|据|根据|按|按照)/.test(lead))
+            continue;
+        if (/^(但|而|却|于是|所以|因此|然后|接着|同时|另外|此外|不过|然而|其实|结果)/.test(agent))
+            continue;
+        const bare = lead.replace(/了/, '');
+        const suggestion = `${agent}经过${bare}${cog}`;
+        hits.push({
+            ruleId: 'dr16',
+            kind: 'dangling-clause',
+            snippet: `${lead}，${agent}${cog}`,
+            start: m.index,
+            fact: `前一小句「${lead}」以动词开头、无主语，施事「${agent}」到第二小句才出现（英语 Having V-ed O, S found P 的直译）。应改为「${suggestion}…」：施事前置，前句降为「经过/通过」状语`,
+        });
+    }
+    return hits;
+}
 export function scanIdiom(text) {
-    return [...scanAnthropomorphic(text), ...scanPronounChain(text), ...scanEuropeanized(text)];
+    return [...scanAnthropomorphic(text), ...scanPronounChain(text), ...scanEuropeanized(text), ...scanDanglingClause(text)];
 }
 export function renderIdiomHits(hits) {
     if (!hits.length)
