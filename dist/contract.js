@@ -1,0 +1,1 @@
+export const RENHUA_CONTRACT_VERSION = 1;
