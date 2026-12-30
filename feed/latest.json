@@ -1,15 +1,15 @@
 {
   "name": "renhua",
-  "version": "0.6.0",
-  "tag": "v0.6.0",
-  "tgz": "renhua-0.6.0.tgz",
-  "sha256": "90d7199256b6d970f95d0c29c0f0873ba9ae7ebe805a5c925ce604e7aefbad38",
-  "size": 421972,
+  "version": "0.6.1",
+  "tag": "v0.6.1",
+  "tgz": "renhua-0.6.1.tgz",
+  "sha256": "e85b39431ac1606ed4962b10a5cd068516b74423195da3b4ee15a0081213bd21",
+  "size": 452735,
   "dsh": {
     "package": "renhua-dsh",
-    "version": "0.6.0",
-    "tgz": "renhua-dsh-0.6.0.tgz",
-    "sha256": "733a25dbf8f0a6511ac30d884bd407a885bb763dc3f8e0f71314c746f24768d7",
-    "size": 765118
+    "version": "0.6.1",
+    "tgz": "renhua-dsh-0.6.1.tgz",
+    "sha256": "638024a09fb031b863911547165942aa49347a18f121418a277c00221c6ab8a8",
+    "size": 804558
   }
 }
