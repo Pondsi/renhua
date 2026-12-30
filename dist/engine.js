@@ -1,6 +1,7 @@
 import { DELETE_UNIT } from './pipeline.js';
 import { buildDialogueContext } from './signals.js';
 import { mergeInjections } from './injections.js';
+import { aiFlavorScore } from './discourse.js';
 export const MAX_RETRIES_CAP = 10;
 export const DEFAULT_MAX_RETRIES = 3;
 export const DEFAULT_TOTAL_DEADLINE_MS = 120_000;
@@ -32,7 +33,10 @@ export function scoreReports(units, reports) {
                 soft.push(iss);
         }
     }
-    return { score: [hard.length, soft.length, hard.length + soft.length], hard, soft };
+    let ai = 0;
+    for (const u of units)
+        ai += aiFlavorScore(u.text);
+    return { score: [hard.length, ai, soft.length, hard.length + soft.length], hard, soft };
 }
 function withTimeout(fn, ms, outer) {
     const capMs = Math.max(50, Math.min(ms, DEFAULT_TOTAL_DEADLINE_MS * 4));
@@ -111,7 +115,7 @@ export function createEngine(options) {
             let { score: bestScore, hard: bestHard, soft: bestSoft } = scoreReports(units, bestReports);
             let attemptsUsed = 0;
             for (let attempt = 1; attempt <= maxRetries; attempt++) {
-                if (bestScore[0] === 0 && bestScore[1] === 0)
+                if (bestScore[0] === 0 && bestScore[2] === 0)
                     break;
                 if (signal?.aborted || Date.now() >= deadline)
                     break;
@@ -182,7 +186,7 @@ export function createEngine(options) {
                     bestSoft = candSoft;
                 }
             }
-            const detail = { engine: pipeline.id, attemptsUsed, hardFails: bestScore[0], softFails: bestScore[1], elapsedMs: Date.now() - start };
+            const detail = { engine: pipeline.id, attemptsUsed, hardFails: bestScore[0], softFails: bestScore[2], elapsedMs: Date.now() - start };
             if (Object.values(bestReports).some((r) => r?.meta?.judgeTruncated === true))
                 detail.judgeTruncated = true;
             const rebuildChecked = () => {
@@ -195,7 +199,7 @@ export function createEngine(options) {
                 }
                 return r;
             };
-            const isPass = bestScore[0] === 0 && bestScore[1] === 0;
+            const isPass = bestScore[0] === 0 && bestScore[2] === 0;
             if (isPass) {
                 const unchanged = units.every((u) => bestById[u.id] === origById[u.id]);
                 if (unchanged)

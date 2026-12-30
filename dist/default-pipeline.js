@@ -12,6 +12,10 @@ import { fixTypography } from './typography.js';
 import { splitAssertions, supportRatio, detectCommentedCode, confidenceFromLogprobs, detectSynonymCycling, detectPassiveClues } from './analysis.js';
 import { renderInjections } from './injections.js';
 import { scanIdiom, renderIdiomHits } from './idiom.js';
+import { scanDiscourse, renderDiscourseHits, aiFlavorScore, detectGenre } from './discourse.js';
+import { hierarchicalRewrite } from './hierarchical.js';
+import { renderExemplars } from './exemplars.js';
+import { checkEntailment } from './entailment.js';
 import { renderStyle, renderGates } from './style.js';
 export { mergeInjections, renderInjections } from './injections.js';
 export const JUDGE_SYSTEM_PROMPT = [
@@ -333,7 +337,7 @@ function buildJudgeUserPrompt(items, rules, retryNote, dialogue, injections, sty
             lowConf.push(`同义词轮换候选（低置信，仅当同一概念在短窗口内刻意轮换且无信息增量才改）：${syn.map((x) => x.hits.join('/')).join('、')}`);
         if (pas.length >= 3)
             lowConf.push(`被动/无施事候选 ${pas.length} 处（低置信：技术写作大量正当被动，只有施事不明且影响理解才改）`);
-        const rendered = [renderSignals(sig, patterns, evidence), renderCandidates(scanSlopCandidates(it.text, 8)), renderIdiomHits(scanIdiom(it.text)), lowConf.join('\n')].filter(Boolean).join('\n');
+        const rendered = [renderSignals(sig, patterns, evidence), renderCandidates(scanSlopCandidates(it.text, 8)), renderIdiomHits(scanIdiom(it.text)), renderDiscourseHits(scanDiscourse(it.text, undefined, gates || {})), lowConf.join('\n')].filter(Boolean).join('\n');
         if (rendered)
             clueLines.push(`id=${it.key}\n${rendered}`);
         if (clueLines.length >= 8)
@@ -426,6 +430,21 @@ function indictedSentenceFlags(segments, snippets) {
         return spans.some((sp) => seg.text.includes(sp) || (t.length >= 4 && sp.includes(t)));
     });
 }
+function buildDiscourseRewritePrompt(unit, report, cfg) {
+    const protectedList = protectedTokens(unit.text, []).join('、') || '（无）';
+    const system = [
+        '你是中文文本整形器。任务：整篇重组，去掉「每句都对但整篇像 AI」的机械感。',
+        '硬约束（违反即作废）：①下列事实单元逐字保留：' + protectedList + '；②不得改变任何事实/数字/日期/条件/否定/指称/情态；③不得新增原文没有的事实。',
+        '整形目标（按优先级）：①去 AI 味（硬要求）②阅读舒适 ③易于阅读和理解。',
+        '具体手法：长短句相间（不要每句等长）；详略相间（重点展开、次要略写）；删掉「总-分-总」壳与机械三项排比；把抽象概括换成具体细节；允许口语停顿与语气词；保留作者立场与不确定表达。',
+        '依据：曹丕「曲度虽均、节奏同检，至于引气不齐」、苏轼「初无定质，常行于所当行」——句长与节奏应随信息结构走，不是固定模板。',
+        '只输出整形后的整篇文字，不要解释、不要 Markdown 围栏。',
+    ].join('\n');
+    const issues = (report.issues || []).map((i) => '- ' + (i.message || '') + (i.snippet ? '（' + i.snippet + '）' : '')).join('\n');
+    const ex = renderExemplars(unit.text, cfg, detectGenre(unit.text));
+    const user = '【原文】\n' + unit.text + '\n\n【判官指出的问题】\n' + (issues || '（篇章级方差塌缩/结构套板）') + (ex ? '\n\n' + ex : '') + '\n\n请整篇重组，输出整形后的文字。';
+    return { system, user };
+}
 function buildRewritePrompts(unit, report, rules, attempt, dialogue, injections, style, gates) {
     const allowDelete = unit.channel === 'code-comment' && rules.deletableById.has('dr6');
     const channelRule = unit.channel === 'code-comment'
@@ -461,6 +480,9 @@ function buildRewritePrompts(unit, report, rules, attempt, dialogue, injections,
     parts.push(renderGates(gates?.semanticGate, gates?.fluencyGate));
     if (inj)
         parts.push(inj);
+    const ex = renderExemplars(unit.text, (gates || {}), detectGenre(unit.text));
+    if (ex)
+        parts.push(ex);
     parts.push(`【本次为第 ${attempt} 次改写】${attempt > 1 ? '上一次改写仍未通过检查，请换一种更彻底符合规则的表述，不要重复已被否决的句式。' : '请一次性修正下面列出的全部问题。'}`);
     parts.push('【必须解决的问题清单（JSON）】\n' + JSON.stringify(issues));
     parts.push(`【长度硬上限】改写稿不得超过 ${maxLen} 字（原文 ${orig.length} 字的 1.25 倍，锚定首稿原文）；超长会被代码直接作废。`);
@@ -815,6 +837,45 @@ export function createDefaultPipeline() {
                 ctx.log(`renhua:comment-delete unit=${unit.id} calls=0`);
                 return DELETE_UNIT;
             }
+            if (unit.channel !== 'code-comment' && unit.text.length >= 400 && cfg.discourseRewrite !== false) {
+                const af = aiFlavorScore(unit.text);
+                const hasDisc = report.issues.some((i) => String(i.snippet || '').length > 0) && /disc-|方差|结构|总分总|套板/.test(JSON.stringify(report.issues));
+                if (af >= 3 || hasDisc) {
+                    if (cfg.hierarchicalRewrite !== false) {
+                        try {
+                            const hText = await hierarchicalRewrite(unit, report, ctx, cfg);
+                            if (hText && hText.trim() && hText !== unit.text) {
+                                const ent = (cfg.entailmentCheck !== false && budgetMsFor(ctx) >= 2000) ? await checkEntailment(unit.origText ?? unit.text, hText, ctx, cfg) : { ok: true, label: 'skipped' };
+                                if (ent.ok) {
+                                    ctx.log('renhua:hierarchical-rewrite unit=' + unit.id + ' af=' + af);
+                                    return hText;
+                                }
+                                ctx.log('renhua:hierarchical-entailment-reject unit=' + unit.id + ' ' + ent.label);
+                            }
+                        }
+                        catch (e) {
+                            ctx.log('renhua:hierarchical-rewrite-failed ' + String(e?.message || e));
+                        }
+                    }
+                    try {
+                        const { system: dSys, user: dUser } = buildDiscourseRewritePrompt(unit, report, cfg);
+                        const dReq = { messages: [{ role: 'system', content: dSys }, { role: 'user', content: dUser }], temperature: 0.4, maxTokens: 8192, purpose: 'renhua-rewrite' };
+                        const dRes = await ctx.complete(dReq);
+                        const dText = stripOuterFence(String(dRes?.text || ''));
+                        if (dText && dText.trim() && dText !== unit.text) {
+                            const ent = (cfg.entailmentCheck !== false && budgetMsFor(ctx) >= 2000) ? await checkEntailment(unit.origText ?? unit.text, dText, ctx, cfg) : { ok: true, label: 'skipped' };
+                            if (ent.ok) {
+                                ctx.log('renhua:discourse-rewrite unit=' + unit.id + ' af=' + af);
+                                return dText;
+                            }
+                            ctx.log('renhua:discourse-entailment-reject unit=' + unit.id + ' ' + ent.label);
+                        }
+                    }
+                    catch (e) {
+                        ctx.log('renhua:discourse-rewrite-failed ' + String(e?.message || e));
+                    }
+                }
+            }
             try {
                 const fileExtra = await loadRulesFileExtra(ctx);
                 const rules = compileRules(cfg, fileExtra);
@@ -880,10 +941,17 @@ export function createDefaultPipeline() {
                 const ratioRaw = Number(cfg.fidelityMaxRatio);
                 const ratio = Number.isFinite(ratioRaw) ? Math.max(1, Math.min(3, ratioRaw)) : 1.25;
                 const exempt = issues.map((i) => i.snippet).filter((x) => typeof x === 'string' && !!x);
-                const fid = checkFidelity(anchor, s, unit.channel, ratio, exempt);
+                const fid = checkFidelity(anchor, s, unit.channel, ratio, exempt, Number.isFinite(Number(cfg.deStripRatio)) ? Number(cfg.deStripRatio) : 0.4);
                 if (!fid.ok) {
                     ctx.log(`renhua:fidelity-reject unit=${unit.id} ${fid.reason}`);
                     return unit.text;
+                }
+                if (unit.channel !== 'code-comment' && cfg.entailmentCheck !== false && budgetMsFor(ctx) >= 2000) {
+                    const ent = await checkEntailment(anchor, s, ctx, cfg);
+                    if (!ent.ok) {
+                        ctx.log(`renhua:entailment-reject unit=${unit.id} ${ent.label} ${ent.reason || ''}`);
+                        return unit.text;
+                    }
                 }
                 return s;
             }

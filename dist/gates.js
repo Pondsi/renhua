@@ -211,6 +211,62 @@ function hedgeCount(s) {
     }
     return n;
 }
+const LEXICALIZED_NEG = [
+    '不得不', '不无', '无不', '不错', '不但', '不仅', '不管', '不论', '无论', '不禁', '不由得', '不由',
+    '不约而同', '不亦乐乎', '不以为然', '不置可否', '不胫而走', '不谋而合', '不速之客', '不可思议', '不无关系',
+    '无所谓', '无非', '无妨', '无怪', '难怪', '未来', '未必', '无疑', '未经', '不迭', '不啻', '不佞',
+];
+const NEG_MARKERS = ['不得', '不应', '不可', '不能', '不许', '禁止', '切勿', '务必', '不得', '不', '没', '无', '未', '别', '勿', '莫', '非', '否'];
+const EXCEPTION_MARKERS = ['除非', '否则', '要不然', '不然', '除此以外', '除此之外'];
+function stripLexicalized(s) {
+    let out = s;
+    for (const w of LEXICALIZED_NEG)
+        out = out.split(w).join('');
+    return out;
+}
+function negCount(s) {
+    const t = stripLexicalized(s);
+    let n = 0;
+    for (const w of NEG_MARKERS) {
+        let idx = t.indexOf(w);
+        while (idx !== -1) {
+            n++;
+            idx = t.indexOf(w, idx + w.length);
+        }
+    }
+    return n;
+}
+function negationLoss(reduced, cand) {
+    for (const w of EXCEPTION_MARKERS) {
+        if (reduced.includes(w) && !cand.includes(w))
+            return `lost-exception-marker ${w}`;
+    }
+    const on = negCount(reduced), cn = negCount(cand);
+    if (on > 0 && cn === 0)
+        return `negation-polarity-loss ${on}->0`;
+    if (on > cn)
+        return `negation-loss ${on}->${cn}`;
+    return null;
+}
+function sentCV(text) {
+    const ss = text.split(/(?<=[。！？])/).map((s) => s.replace(/\s+/g, '').trim()).filter((s) => s.length >= 8 && /[\u4e00-\u9fff]{4,}/.test(s));
+    if (ss.length < 6)
+        return null;
+    const mean = (a) => a.reduce((s, x) => s + x, 0) / a.length;
+    const sd = (a) => { const m = mean(a); return Math.sqrt(a.reduce((s, x) => s + (x - m) ** 2, 0) / Math.max(1, a.length - 1)); };
+    const cv = (a) => { const m = mean(a); return m > 0 ? sd(a) / m : 0; };
+    return { len: cv(ss.map((s) => s.length)), ttr: cv(ss.map((s) => new Set(s.split('')).size / s.length)), n: ss.length };
+}
+function varianceCollapse(orig, cand) {
+    const o = sentCV(orig), c = sentCV(cand);
+    if (!o || !c)
+        return null;
+    if (o.len >= 0.288 && c.len < o.len * 0.55)
+        return `variance-collapse-length ${o.len.toFixed(3)}->${c.len.toFixed(3)} (n=${o.n})`;
+    if (o.ttr >= 0.058 && c.ttr < o.ttr * 0.55)
+        return `variance-collapse-ttr ${o.ttr.toFixed(3)}->${c.ttr.toFixed(3)} (n=${o.n})`;
+    return null;
+}
 export function fidelityLimit(origLen, ratio) {
     const r = Number.isFinite(ratio) ? Math.max(1, Math.min(3, ratio)) : 1.25;
     return Math.max(Math.floor(origLen * r), origLen + 20);
@@ -287,7 +343,7 @@ export function protectedTokens(orig, exemptSnippets = []) {
             out.add(v);
     return [...out];
 }
-export function checkFidelity(orig, cand, channel, maxRatio, exemptSnippets = []) {
+export function checkFidelity(orig, cand, channel, maxRatio, exemptSnippets = [], deStripRatio = 0.4) {
     const o = String(orig ?? '');
     const c = String(cand ?? '');
     if (!o.trim())
@@ -335,6 +391,195 @@ export function checkFidelity(orig, cand, channel, maxRatio, exemptSnippets = []
         if (oh - ch >= 2 && c.length < o.length * 0.8) {
             return { ok: false, reason: `hedge-loss ${oh}->${ch} with shrink ${o.length}->${c.length}` };
         }
+        const neg = negationLoss(reduced, c);
+        if (neg)
+            return { ok: false, reason: neg };
+        const rel = relationLoss(reduced, c);
+        if (rel)
+            return { ok: false, reason: rel };
+        const lostUnits = auditFactUnits(reduced, c).filter((u) => u.kind === 'quote' || u.kind === 'name');
+        if (lostUnits.length)
+            return { ok: false, reason: 'lost-fact-unit ' + lostUnits.map((u) => u.kind + ':' + u.value).join('|') };
+        const od = (reduced.match(/的/g) || []).length / Math.max(1, reduced.length);
+        const cd = (c.match(/的/g) || []).length / Math.max(1, c.length);
+        if (od >= 0.02 && cd < od * deStripRatio && c.length < o.length * 0.9) {
+            return { ok: false, reason: `de-density-stripped ${(100 * od).toFixed(1)}%->${(100 * cd).toFixed(1)}% with shrink ${o.length}->${c.length}` };
+        }
+        const vc = varianceCollapse(o, c);
+        if (vc)
+            return { ok: false, reason: vc };
     }
     return { ok: true };
+}
+const QUOTE_RE = /[「『"“]([^」』"”]{2,60})[」』"”]|《([^》]{2,40})》/g;
+const NAME_RE = /([\u4e00-\u9fff]{2,4})(?=(?:说|表示|认为|指出|强调|透露|宣布|回应|告诉记者|介绍|坦言|直言))/g;
+export function factUnits(text) {
+    const out = [];
+    const seen = new Set();
+    const push = (kind, value) => { const k = kind + ':' + value; if (!seen.has(k)) {
+        seen.add(k);
+        out.push({ kind, value });
+    } };
+    for (const v of factNumbers(text))
+        push('number', v);
+    for (const v of distinctValues(text, DATE))
+        push('date', v);
+    for (const v of distinctValues(text, URL))
+        push('url', v);
+    for (const m of text.matchAll(QUOTE_RE))
+        push('quote', (m[1] || m[2] || '').trim());
+    for (const m of text.matchAll(NAME_RE))
+        push('name', m[1]);
+    return out.filter((u) => u.value.length >= 2);
+}
+export function auditFactUnits(orig, cand) {
+    const norm = (s) => s.replace(/\s+/g, '').replace(/[，。、；：！？]/g, '').replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+    const c = norm(cand);
+    return factUnits(orig).filter((u) => !c.includes(norm(u.value)));
+}
+const REL_UNITS = ['毫秒', '分钟', '小时', '公里', '千米', '千克', '公斤', '毫升', '厘米', '毫米', '毫克', '吨', '升', '次', '个', '只', '条', '张', '把', '台', '件', '种', '类', '天', '日', '周', '月', '年', '元', '块', '万', '亿', '千', '百', '倍', '人', '行', '字', '页', '份', '步', '轮', '成', '折', '米', '克', '秒', 'ms', 'KB', 'MB', 'GB', 'TB', 'px', 'pt', '%', '％'];
+const UNIT_NORM = { '千米': '公里', '公斤': '千克', '％': '%', '日': '天' };
+const APPROX_WORDS = ['约', '大约', '左右', '上下', '多', '余', '近', '将近', '大概'];
+function numUnitBindings(s) {
+    const t = s.replace(/\s+/g, '');
+    const out = new Set();
+    const re = /(\d+(?:\.\d+)?)(%|％)?/g;
+    let m;
+    while ((m = re.exec(t))) {
+        const value = m[1];
+        let unit = m[2] ? '%' : '';
+        if (!unit) {
+            const after = t.slice(m.index + m[0].length);
+            for (const u of REL_UNITS) {
+                if (after.startsWith(u)) {
+                    unit = u;
+                    break;
+                }
+            }
+        }
+        if (!unit)
+            continue;
+        out.add(value + '|' + (UNIT_NORM[unit] || unit));
+    }
+    return out;
+}
+function hasApprox(s, value, unit) {
+    const t = s.replace(/\s+/g, '');
+    const bind = value + unit;
+    let idx = t.indexOf(bind);
+    while (idx !== -1) {
+        const before = t.slice(Math.max(0, idx - 3), idx);
+        const after = t.slice(idx + bind.length, idx + bind.length + 3);
+        if (APPROX_WORDS.some((w) => before.endsWith(w) || after.startsWith(w)))
+            return true;
+        idx = t.indexOf(bind, idx + bind.length);
+    }
+    return false;
+}
+function numUnitLoss(reduced, cand) {
+    const ob = numUnitBindings(reduced), cb = numUnitBindings(cand);
+    const cValues = new Set(cand.match(/\d+(?:\.\d+)?/g) || []);
+    for (const b of ob) {
+        if (cb.has(b))
+            continue;
+        const [value, unit] = b.split('|');
+        if (!cValues.has(value))
+            continue;
+        const cUnit = [...cb].find((x) => x.split('|')[0] === value)?.split('|')[1];
+        if (cUnit && cUnit !== unit)
+            return `number-unit-changed ${value}${unit}->${value}${cUnit}`;
+        if (!cUnit)
+            return `number-unit-lost ${value}${unit}`;
+    }
+    for (const b of ob) {
+        if (!cb.has(b))
+            continue;
+        const [value, unit] = b.split('|');
+        const rawUnit = Object.keys(UNIT_NORM).find((k) => UNIT_NORM[k] === unit) || unit;
+        if (hasApprox(reduced, value, unit) || hasApprox(reduced, value, rawUnit)) {
+            if (!hasApprox(cand, value, unit) && !hasApprox(cand, value, rawUnit))
+                return `approx-lost ${value}${unit}`;
+        }
+    }
+    const MULT = /(增加|增长|提高|提升|扩大)(了|到)(\d+(?:\.\d+)?)倍/g;
+    const om = new Map();
+    for (const m of reduced.matchAll(MULT))
+        om.set(m[1] + m[3], m[2]);
+    for (const m of cand.matchAll(MULT)) {
+        const k = m[1] + m[3];
+        if (om.has(k) && om.get(k) !== m[2])
+            return `multiplier-semantics-changed ${m[1]}${om.get(k)}${m[3]}倍->${m[1]}${m[2]}${m[3]}倍`;
+    }
+    return null;
+}
+function comparativeLoss(reduced, cand) {
+    const bi = /([一-鿿A-Za-z0-9]{2,6})比([一-鿿A-Za-z0-9]{2,6})([一-鿿]{1,2})/g;
+    const oPairs = new Set();
+    for (const m of reduced.matchAll(bi))
+        oPairs.add(m[1] + '|' + m[2] + '|' + m[3]);
+    for (const m of cand.matchAll(bi)) {
+        const rev = m[2] + '|' + m[1] + '|' + m[3];
+        if (m[1] !== m[2] && oPairs.has(rev) && !oPairs.has(m[1] + '|' + m[2] + '|' + m[3])) {
+            return `comparative-reversed ${m[2]}比${m[1]}${m[3]} (原文 ${m[1]}比${m[2]}${m[3]})`;
+        }
+    }
+    const dirMarkers = [['超过', '>'], ['超越', '>'], ['高于', '>'], ['大于', '>'], ['优于', '>'], ['不如', '<'], ['不及', '<'], ['逊于', '<'], ['低于', '<'], ['小于', '<'], ['劣于', '<']];
+    for (const [mk] of dirMarkers) {
+        const re = new RegExp('([一-鿿A-Za-z0-9]{2,6})' + mk + '([一-鿿A-Za-z0-9]{2,6})', 'g');
+        const oSet = new Set();
+        for (const m of reduced.matchAll(re))
+            oSet.add(m[1] + '|' + m[2]);
+        for (const m of cand.matchAll(re)) {
+            if (m[1] !== m[2] && oSet.has(m[2] + '|' + m[1]) && !oSet.has(m[1] + '|' + m[2])) {
+                return `comparative-reversed ${m[2]}${mk}${m[1]} (原文 ${m[1]}${mk}${m[2]})`;
+            }
+        }
+    }
+    const sup = /最([一-鿿]{1,4})/g;
+    for (const m of reduced.matchAll(sup)) {
+        const x = m[1];
+        const after = reduced.slice(m.index + m[0].length, m.index + m[0].length + 2);
+        if (after.startsWith('之一'))
+            continue;
+        if (cand.includes('最' + x + '之一'))
+            return `uniqueness-lost 最${x}->最${x}之一`;
+    }
+    return null;
+}
+const PROP_NEG = [['不认为', '认为'], ['不觉得', '觉得'], ['不承认', '承认'], ['不相信', '相信'], ['不同意', '同意'], ['否认', '承认'], ['并非', '是']];
+function negScopeLoss(reduced, cand) {
+    const rc = stripLexicalized(reduced);
+    const cc = stripLexicalized(cand);
+    for (const [cue, verb] of PROP_NEG) {
+        if (!rc.includes(cue))
+            continue;
+        let idx = cc.indexOf(verb);
+        while (idx !== -1) {
+            const prev = idx > 0 ? cc[idx - 1] : '';
+            if (!['不', '非', '没', '未', '否'].includes(prev))
+                return `negation-scope-shift ${cue}->${verb}（命题否定被肯定/移动）`;
+            idx = cc.indexOf(verb, idx + verb.length);
+        }
+    }
+    return null;
+}
+const DATE_EVENT = /(\d{4}年(?:\d{1,2}月(?:\d{1,2}日)?)?|\d{4}[-/]\d{1,2}[-/]\d{1,2})([一-鿿]{0,8}?)(成立|发布|上市|出生|收购|创立|建成|开通|宣布|创办|设立)/g;
+function dateEntityLoss(reduced, cand) {
+    const ot = [...reduced.matchAll(DATE_EVENT)].map((m) => ({ date: m[1], subj: m[2], verb: m[3] }));
+    const ct = [...cand.matchAll(DATE_EVENT)].map((m) => ({ date: m[1], subj: m[2], verb: m[3] }));
+    const sameSubj = (a, b) => a === b || a.includes(b) || b.includes(a);
+    for (const o of ot) {
+        for (const c of ct) {
+            if (o.date === c.date && o.verb === c.verb && !sameSubj(o.subj, c.subj) && o.subj && c.subj) {
+                return `date-entity-changed ${o.date}${o.subj}${o.verb}->${c.date}${c.subj}${c.verb}`;
+            }
+            if (o.verb === c.verb && sameSubj(o.subj, c.subj) && o.subj && o.date !== c.date) {
+                return `date-attachment-changed ${o.date}${o.subj}${o.verb}->${c.date}${c.subj}${c.verb}`;
+            }
+        }
+    }
+    return null;
+}
+export function relationLoss(reduced, cand) {
+    return numUnitLoss(reduced, cand) || comparativeLoss(reduced, cand) || negScopeLoss(reduced, cand) || dateEntityLoss(reduced, cand);
 }
