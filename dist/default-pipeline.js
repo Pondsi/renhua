@@ -16,6 +16,7 @@ import { scanDiscourse, renderDiscourseHits, aiFlavorScore, detectGenre } from '
 import { hierarchicalRewrite } from './hierarchical.js';
 import { renderExemplars } from './exemplars.js';
 import { checkEntailment } from './entailment.js';
+import { scanParallelMerge, renderParallelMerge } from './parallel-merge.js';
 import { renderStyle, renderGates } from './style.js';
 export { mergeInjections, renderInjections } from './injections.js';
 export const JUDGE_SYSTEM_PROMPT = [
@@ -337,7 +338,7 @@ function buildJudgeUserPrompt(items, rules, retryNote, dialogue, injections, sty
             lowConf.push(`同义词轮换候选（低置信，仅当同一概念在短窗口内刻意轮换且无信息增量才改）：${syn.map((x) => x.hits.join('/')).join('、')}`);
         if (pas.length >= 3)
             lowConf.push(`被动/无施事候选 ${pas.length} 处（低置信：技术写作大量正当被动，只有施事不明且影响理解才改）`);
-        const rendered = [renderSignals(sig, patterns, evidence), renderCandidates(scanSlopCandidates(it.text, 8)), renderIdiomHits(scanIdiom(it.text)), renderDiscourseHits(scanDiscourse(it.text, undefined, gates || {})), lowConf.join('\n')].filter(Boolean).join('\n');
+        const rendered = [renderSignals(sig, patterns, evidence), renderCandidates(scanSlopCandidates(it.text, 8)), renderIdiomHits(scanIdiom(it.text)), renderDiscourseHits(scanDiscourse(it.text, undefined, gates || {})), renderParallelMerge(scanParallelMerge(it.text)), lowConf.join('\n')].filter(Boolean).join('\n');
         if (rendered)
             clueLines.push(`id=${it.key}\n${rendered}`);
         if (clueLines.length >= 8)
