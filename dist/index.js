@@ -23,6 +23,7 @@ export { factUnits, auditFactUnits, relationLoss } from './gates.js';
 export { hierarchicalRewrite } from './hierarchical.js';
 export { retrieveExemplars, renderExemplars, loadExemplars } from './exemplars.js';
 export { checkEntailment } from './entailment.js';
+export { scanParallelMerge, renderParallelMerge } from './parallel-merge.js';
 export { renderStyle, normalizeStyle, renderGates } from './style.js';
 export function createRenhua(options) {
     if (!options || typeof options.complete !== 'function') {

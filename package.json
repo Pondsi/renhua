@@ -1,6 +1,6 @@
 {
   "name": "renhua",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "人话（renhua）：用 AI 按制定规则检查所有给人看的文字（回复、代码注释、文档正文），不合格就整改重生成直到满足规则。通用核心 + dsh 插件壳 + WArmy 内置桥。",
   "type": "module",
   "main": "./dist/index.js",
